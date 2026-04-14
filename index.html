@@ -280,7 +280,19 @@ function spawnFruit(){
 
 function spawnPowerUp(){
   const t=POWERUP_TYPES[Math.floor(Math.random()*POWERUP_TYPES.length)];
-  powerUps.push({x:W+16, y:GROUND-t.size/2-2, type:t, collected:false});
+  let spawnX = W + 16;
+  const spacing = t.size + 10;
+  let attempts = 0;
+
+  while(attempts < 6){
+    const overlapsFruit = fruits.some(f => Math.abs(f.x - spawnX) < (f.type.size / 2 + t.size / 2 + 8));
+    const overlapsPowerUp = powerUps.some(p => Math.abs(p.x - spawnX) < spacing);
+    if(!overlapsFruit && !overlapsPowerUp) break;
+    spawnX += spacing;
+    attempts++;
+  }
+
+  powerUps.push({x:spawnX, y:GROUND-t.size/2-2, type:t, collected:false});
 }
 
 function checkCollision(f){
