@@ -1,0 +1,373 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Tuxi Dash</title>
+  <style>
+    * { margin: 0; padding: 0; box-sizing: border-box; }
+    body { background: #1a1a1a; display: flex; flex-direction: column; align-items: center; justify-content: center; min-height: 100vh; font-family: monospace; overscroll-behavior: none; }
+    #wrapper { position: relative; width: 90vw; height: auto; aspect-ratio: 480 / 256; max-width: 1200px; }
+    #hud { display: flex; justify-content: space-between; padding: 6px 10px; background: #222; color: #eee; font-size: 13px; border-bottom: 1px solid #444; }
+    #gameCanvas { display: block; width: 100%; image-rendering: pixelated; cursor: pointer; touch-action: manipulation; -webkit-user-select: none; user-select: none; }
+    #overlay { position: absolute; top: 36px; left: 0; width: 100%; height: calc(100% - 36px); display: flex; flex-direction: column; align-items: center; justify-content: center; pointer-events: none; }
+    .msg { font-family: monospace; font-size: 40px; color: #eee; text-align: center; padding: 6px 14px; background: rgba(0,0,0,0.75); border: 1px solid #666; border-radius: 6px; margin: 4px; }
+    .msg.big { font-size: 52px; font-weight: bold; }
+
+    @media (max-width: 640px) {
+      #wrapper { width: 96vw; }
+      #hud { font-size: 11px; padding: 6px 8px; }
+      .msg { font-size: 24px; padding: 5px 10px; }
+      .msg.big { font-size: 32px; }
+    }
+  </style>
+</head>
+<body>
+<div id="wrapper">
+  <div id="hud">
+    <span>score: <b id="scoreEl">0</b></span>
+    <span>hi: <b id="hiEl">0</b></span>
+    <span>space / ↑ to jump</span>
+  </div>
+  <canvas id="gameCanvas" width="480" height="220"></canvas>
+  <div id="overlay">
+    <div class="msg big" id="titleMsg">TUXI DASH</div>
+    <div class="msg" id="subMsg">Press SPACE or ↑ to start</div>
+  </div>
+</div>
+
+<script>
+const canvas = document.getElementById('gameCanvas');
+const ctx = canvas.getContext('2d');
+const overlay = document.getElementById('overlay');
+const titleMsg = document.getElementById('titleMsg');
+const subMsg = document.getElementById('subMsg');
+const scoreEl = document.getElementById('scoreEl');
+const hiEl = document.getElementById('hiEl');
+
+const yarnBallImg = new Image();
+yarnBallImg.src = 'yarnBall.png';
+
+const fruitImages = {};
+['apple', 'banana', 'pineapple', 'mango', 'coconut', 'watermelon', 'orange', 'grape', 'strawberry', 'lemon'].forEach(name => {
+  fruitImages[name] = new Image();
+  fruitImages[name].src = name + '.png';
+});
+
+function canDrawImage(img) {
+  return !!(img && img.complete && img.naturalWidth > 0 && img.naturalHeight > 0);
+}
+
+const W = 480, H = 220;
+const GROUND = H - 36;
+const MAX_SHIELDS = 3;
+
+let state = 'idle';
+let score = 0, hi = 0, frame = 0, speed = 2.2;
+let nextFruitDist = 0, frozenFrame = 0;
+let groundScroll = 0, groundScrollSnapshot = 0;
+let shieldCount = 0;
+
+const cat = { x: 48, y: GROUND, vy: 0, onGround: true };
+
+function jump() {
+  if (state === 'idle' || state === 'dead') { restart(); return; }
+  if (cat.onGround) { cat.vy = -6.75; cat.onGround = false; }
+}
+document.addEventListener('keydown', e => { if (e.code==='Space'||e.code==='ArrowUp'){e.preventDefault();jump();} });
+canvas.addEventListener('click', jump);
+canvas.addEventListener('pointerdown', e=>{e.preventDefault();jump();});
+canvas.addEventListener('touchstart', e=>{e.preventDefault();jump();},{passive:false});
+document.addEventListener('touchmove', e=>{ if(state==='playing') e.preventDefault(); }, { passive:false });
+
+let overlayTimeout = null;
+
+const fruits = [];
+const powerUps = [];
+const FRUIT_TYPES = [
+  { name:'apple',      color:'#d94040', size:22, shape:'circle' },
+  { name:'banana',     color:'#e8c020', size:24, shape:'banana' },
+  { name:'pineapple',  color:'#e8a020', size:25, shape:'pine'   },
+  { name:'mango',      color:'#e07020', size:21, shape:'oval'   },
+  { name:'coconut',    color:'#8B5C2A', size:19, shape:'circle' },
+  { name:'watermelon', color:'#44bb44', size:23, shape:'melon'  },
+  { name:'orange',     color:'#ee7722', size:21, shape:'circle' },
+  { name:'grape',      color:'#9944cc', size:19, shape:'circle' },
+  { name:'strawberry', color:'#ee2244', size:21, shape:'berry'  },
+  { name:'lemon',      color:'#eedd22', size:19, shape:'oval'   },
+];
+
+const POWERUP_TYPES = [
+  { name:'shield', color:'#44ffff', size:20, shape:'shield' },
+];
+
+const treeXs=[80,200,320,440], treeX2=[140,260,380];
+let bgScroll=[0,0], bgScrollSnapshot=[0,0];
+
+function nextGap(){
+  const min=Math.max(60,120-score*0.5), max=Math.max(min+40,320-score*0.8);
+  return min+Math.random()*(max-min);
+}
+
+function drawPixelRect(x,y,w,h,color){ ctx.fillStyle=color; ctx.fillRect(Math.round(x),Math.round(y),w,h); }
+
+function drawCat(x, y, dead) {
+  const px=Math.round(x), py=Math.round(y);
+  const lf=dead?0:Math.floor(frame/6)%4;
+  drawPixelRect(px+2,py+6,14,11,'#1a1a1a');
+  drawPixelRect(px+5,py+8,6,7,'#f0f0f0');
+  drawPixelRect(px+4,py+12,8,3,'#f0f0f0');
+  drawPixelRect(px+3,py,12,9,'#1a1a1a');
+  drawPixelRect(px+5,py+3,7,5,'#f0f0f0');
+  if(dead){
+    ctx.strokeStyle='#ff4444';ctx.lineWidth=1.5;ctx.lineCap='round';
+    ctx.beginPath();ctx.moveTo(px+4,py+2);ctx.lineTo(px+7,py+5);ctx.stroke();
+    ctx.beginPath();ctx.moveTo(px+7,py+2);ctx.lineTo(px+4,py+5);ctx.stroke();
+    ctx.beginPath();ctx.moveTo(px+9,py+2);ctx.lineTo(px+12,py+5);ctx.stroke();
+    ctx.beginPath();ctx.moveTo(px+12,py+2);ctx.lineTo(px+9,py+5);ctx.stroke();
+  } else {
+    ctx.fillStyle='#44dd44';
+    ctx.fillRect(px+5,py+3,2,2);ctx.fillRect(px+10,py+3,2,2);
+  }
+  drawPixelRect(px+8,py+6,2,1,'#ff8888');
+  ctx.fillStyle='#cccccc';
+  ctx.fillRect(px+1,py+5,3,1);ctx.fillRect(px+1,py+7,3,1);
+  ctx.fillRect(px+13,py+5,3,1);ctx.fillRect(px+13,py+7,3,1);
+  drawPixelRect(px+3,py-3,3,3,'#1a1a1a');
+  drawPixelRect(px+11,py-3,3,3,'#1a1a1a');
+  drawPixelRect(px+4,py-2,1,2,'#ff8888');
+  drawPixelRect(px+12,py-2,1,2,'#ff8888');
+  ctx.fillStyle='#cc2222';
+  ctx.fillRect(px+6,py+7,2,2);ctx.fillRect(px+9,py+7,2,2);ctx.fillRect(px+8,py+8,1,1);
+  const legOffsets=[[0,0],[0,2],[0,3],[0,1]];
+  const lo=dead?[0,0]:legOffsets[lf];
+  ctx.fillStyle='#1a1a1a';
+  ctx.fillRect(px+4,py+16+lo[0],3,4);ctx.fillRect(px+10,py+16+lo[1],3,4);
+  ctx.fillStyle='#f0f0f0';
+  ctx.fillRect(px+4,py+19+lo[0],3,1);ctx.fillRect(px+10,py+19+lo[1],3,1);
+  const tailWag=dead?0:Math.sin(frame*0.18)*4;
+  ctx.strokeStyle='#1a1a1a';ctx.lineWidth=3;ctx.lineCap='round';
+  ctx.beginPath();ctx.moveTo(px+2,py+14);ctx.quadraticCurveTo(px-8,py+12+tailWag,px-4,py+6+tailWag);ctx.stroke();
+  ctx.strokeStyle='#f0f0f0';ctx.lineWidth=2;
+  ctx.beginPath();ctx.moveTo(px-6,py+8+tailWag);ctx.lineTo(px-4,py+6+tailWag);ctx.stroke();
+  if(shieldCount>0&&!dead){
+    for(let s=0;s<shieldCount;s++){
+      ctx.strokeStyle='#9944ff';
+      ctx.lineWidth=2;
+      ctx.beginPath();ctx.arc(px+8,py+8,22+s*6,0,Math.PI*2);ctx.stroke();
+    }
+    ctx.fillStyle='rgba(153,68,255,0.2)';
+    ctx.font='bold 10px monospace';
+    ctx.textAlign='right';
+    ctx.fillText(shieldCount,px+18,py+12);
+  }
+}
+
+function drawFruit(f) {
+  const fx=Math.round(f.x), fy=Math.round(f.y), t=f.type;
+  const img = fruitImages[t.name];
+  if(canDrawImage(img)){
+    ctx.drawImage(img, fx-t.size/2, fy-t.size/2, t.size, t.size);
+  } else {
+    // Fallback to original drawing if image not loaded
+    if(t.shape==='circle'){
+      ctx.fillStyle=t.color;
+      ctx.beginPath();ctx.arc(fx,fy,t.size/2,0,Math.PI*2);ctx.fill();
+    } else if(t.shape==='oval'){
+      ctx.fillStyle=t.color;
+      ctx.beginPath();ctx.ellipse(fx,fy,t.size/2+2,t.size/2,0,0,Math.PI*2);ctx.fill();
+    } else if(t.shape==='banana'){
+      ctx.strokeStyle=t.color;ctx.lineWidth=5;ctx.lineCap='round';
+      ctx.beginPath();ctx.arc(fx,fy+2,9,Math.PI*1.1,Math.PI*1.9);ctx.stroke();
+    } else if(t.shape==='pine'){
+      ctx.fillStyle=t.color;ctx.beginPath();ctx.ellipse(fx,fy+2,6,9,0,0,Math.PI*2);ctx.fill();
+    } else if(t.shape==='melon'){
+      ctx.fillStyle='#44bb44';ctx.beginPath();ctx.arc(fx,fy,t.size/2,Math.PI,0);ctx.fill();
+      ctx.fillStyle='#ee4444';ctx.beginPath();ctx.arc(fx,fy,t.size/2-2,Math.PI,0);ctx.fill();
+    } else if(t.shape==='berry'){
+      ctx.fillStyle=t.color;
+      ctx.beginPath();ctx.moveTo(fx,fy-t.size/2);ctx.bezierCurveTo(fx+t.size/2,fy-t.size/2,fx+t.size/2,fy+t.size/3,fx,fy+t.size/2);ctx.bezierCurveTo(fx-t.size/2,fy+t.size/3,fx-t.size/2,fy-t.size/2,fx,fy-t.size/2);ctx.fill();
+    }
+  }
+}
+
+function drawPowerUp(p) {
+  const px=Math.round(p.x), py=Math.round(p.y), t=p.type;
+  if(t.shape==='shield'){
+    // Glowing effect
+    const glowIntensity = Math.sin(frame * 0.1) * 0.5 + 0.5;
+    ctx.shadowColor = 'rgba(68, 255, 255, 0.8)';
+    ctx.shadowBlur = 8 + glowIntensity * 12;
+    ctx.shadowOffsetX = 0;
+    ctx.shadowOffsetY = 0;
+    
+    if(canDrawImage(yarnBallImg)){
+      ctx.drawImage(yarnBallImg,px-t.size/2,py-t.size/2,t.size,t.size);
+    } else {
+      ctx.fillStyle=t.color;
+      ctx.beginPath();ctx.arc(px,py,t.size/2,0,Math.PI*2);ctx.fill();
+    }
+    
+    // Reset shadow
+    ctx.shadowColor = 'transparent';
+    ctx.shadowBlur = 0;
+  }
+}
+
+function drawTree(tx,layer){
+  const col=layer===0?'#1a5c32':'#1a7040',h=layer===0?60:45,w=layer===0?22:18;
+  ctx.fillStyle=col;ctx.fillRect(tx-w/4,GROUND-h,w/2,h);
+  ctx.beginPath();ctx.arc(tx,GROUND-h-8,w,0,Math.PI*2);ctx.fill();
+  ctx.beginPath();ctx.arc(tx-w*0.4,GROUND-h,w*0.7,0,Math.PI*2);ctx.fill();
+  ctx.beginPath();ctx.arc(tx+w*0.4,GROUND-h,w*0.7,0,Math.PI*2);ctx.fill();
+}
+
+function drawGround(gScroll) {
+  ctx.fillStyle='#1a5c20'; ctx.fillRect(0,GROUND,W,H-GROUND);
+  ctx.fillStyle='#14480e'; ctx.fillRect(0,GROUND,W,4);
+  const tileW=8, offset=((-gScroll%tileW)+tileW)%tileW;
+  ctx.fillStyle='#28a040';
+  for(let gx=-tileW+offset;gx<W+tileW;gx+=tileW){
+    const seed=Math.floor((gx-offset)/tileW);
+    const h1=2+(((seed*7)%3+3)%3), h2=1+(((seed*13)%2+2)%2);
+    ctx.fillRect(Math.round(gx),GROUND-h1,2,h1);
+    ctx.fillRect(Math.round(gx)+3,GROUND-h2,2,h2);
+  }
+  const dTileW=20, dOffset=((-gScroll%dTileW)+dTileW)%dTileW;
+  ctx.fillStyle='#0d3008';
+  for(let gx=-dTileW+dOffset;gx<W+dTileW;gx+=dTileW){
+    ctx.fillRect(Math.round(gx),GROUND+8,4,3);
+    ctx.fillRect(Math.round(gx)+10,GROUND+14,3,2);
+  }
+  const pTileW=34, pOffset=((-gScroll%pTileW)+pTileW)%pTileW;
+  ctx.fillStyle='#0a2806';
+  for(let gx=-pTileW+pOffset;gx<W+pTileW;gx+=pTileW){
+    ctx.fillRect(Math.round(gx)+5,GROUND+22,3,2);
+    ctx.fillRect(Math.round(gx)+18,GROUND+18,2,2);
+  }
+}
+
+function drawBG(scroll,gScroll){
+  ctx.fillStyle='#2a8050';ctx.fillRect(0,0,W,H);
+  for(let i=-1;i<2;i++) treeXs.forEach(tx=>drawTree(((tx-scroll[0])%W+W*2)%W,0));
+  for(let i=-1;i<2;i++) treeX2.forEach(tx=>drawTree(((tx-scroll[1])%W+W*2)%W,1));
+  ctx.strokeStyle='#0d4020';ctx.lineWidth=2;
+  [80,200,350].forEach(vx=>{
+    const vxs=((vx-scroll[1]*0.8)%W+W)%W;
+    ctx.beginPath();ctx.moveTo(vxs,0);ctx.bezierCurveTo(vxs+10,30,vxs-10,60,vxs+5,90);ctx.stroke();
+    ctx.fillStyle='#1a7030';
+    [20,50,75].forEach(ly=>{ctx.beginPath();ctx.ellipse(vxs+8,ly,6,4,0.5,0,Math.PI*2);ctx.fill();});
+  });
+  drawGround(gScroll);
+}
+
+function spawnFruit(){
+  const t=FRUIT_TYPES[Math.floor(Math.random()*FRUIT_TYPES.length)];
+  let spawnX = W + 16;
+  const spacing = t.size + 10;
+  let attempts = 0;
+
+  while(attempts < 6){
+    const overlapsFruit = fruits.some(f => Math.abs(f.x - spawnX) < (f.type.size / 2 + t.size / 2 + 8));
+    const overlapsPowerUp = powerUps.some(p => Math.abs(p.x - spawnX) < spacing);
+    if(!overlapsFruit && !overlapsPowerUp) break;
+    spawnX += spacing;
+    attempts++;
+  }
+
+  fruits.push({x:spawnX, y:GROUND-t.size/2-2, type:t, scored:false});
+}
+
+function spawnPowerUp(){
+  const t=POWERUP_TYPES[Math.floor(Math.random()*POWERUP_TYPES.length)];
+  powerUps.push({x:W+16, y:GROUND-t.size/2-2, type:t, collected:false});
+}
+
+function checkCollision(f){
+  const cx=cat.x+4,cy=cat.y-18,cw=10,ch=16;
+  const fr=f.type.size/2-2;
+  return cx<f.x+fr&&cx+cw>f.x-fr&&cy<f.y+fr&&cy+ch>f.y-fr;
+}
+
+function restart(){
+  if(overlayTimeout) clearTimeout(overlayTimeout);
+  state='playing';score=0;frame=0;frozenFrame=0;speed=2.2;
+  fruits.length=0;powerUps.length=0;nextFruitDist=nextGap();
+  shieldCount=0;
+  cat.y=GROUND;cat.vy=0;cat.onGround=true;
+  bgScroll=[0,0];groundScroll=0;
+  overlay.style.display='none';
+  titleMsg.textContent='TUXI DASH';
+  subMsg.textContent='Press SPACE or ↑ to start';
+}
+
+function tick(){
+  frame++;
+  if(state==='playing'){
+    speed=2.2+score*0.022+frame*0.0004;
+    cat.vy+=0.45;cat.y+=cat.vy;
+    if(cat.y>=GROUND){cat.y=GROUND;cat.vy=0;cat.onGround=true;} else cat.onGround=false;
+    bgScroll[0]=(bgScroll[0]+speed*0.2)%W;
+    bgScroll[1]=(bgScroll[1]+speed*0.5)%W;
+    groundScroll=(groundScroll+speed)%(W*100);
+    fruits.forEach(f=>f.x-=speed);
+    powerUps.forEach(p=>p.x-=speed);
+    nextFruitDist-=speed;
+    if(nextFruitDist<=0){spawnFruit();nextFruitDist=nextGap();}
+    if(Math.random()<0.004){spawnPowerUp();}
+    for(let f of fruits){
+      if(checkCollision(f)){
+        if(shieldCount>0){
+          shieldCount--;
+          fruits.splice(fruits.indexOf(f),1);
+          break;
+        }
+        state='dead';frozenFrame=0;
+        if(score>hi)hi=score;
+        hiEl.textContent=hi;
+        bgScrollSnapshot=[...bgScroll];
+        groundScrollSnapshot=groundScroll;
+        titleMsg.textContent='OUCH!';
+        subMsg.textContent='score: '+score+' — press space / ↑ to retry';
+        overlayTimeout = setTimeout(()=>{overlay.style.display='flex';},300);
+        break;
+      }
+    }
+    for(let p of powerUps){
+      if(checkCollision(p)){
+        if(shieldCount<MAX_SHIELDS){
+          shieldCount++;
+          p.collected=true;
+          powerUps.splice(powerUps.indexOf(p),1);
+        } else {
+          score++;
+          scoreEl.textContent=score;
+          powerUps.splice(powerUps.indexOf(p),1);
+        }
+        break;
+      }
+    }
+    fruits.forEach(f=>{if(!f.scored&&f.x<cat.x-10){f.scored=true;score++;scoreEl.textContent=score;}});
+    for(let i=fruits.length-1;i>=0;i--){if(fruits[i].x<-40)fruits.splice(i,1);}
+    for(let i=powerUps.length-1;i>=0;i--){if(powerUps[i].x<-40)powerUps.splice(i,1);}
+  }
+  if(state==='dead'){
+    frozenFrame++;
+    drawBG(bgScrollSnapshot,groundScrollSnapshot);
+    fruits.forEach(f=>drawFruit(f));
+    powerUps.forEach(p=>drawPowerUp(p));
+    drawCat(cat.x,cat.y-20,true);
+    if(frozenFrame<20){const a=frozenFrame%6<3?0.35:0;ctx.fillStyle='rgba(255,60,60,'+a+')';ctx.fillRect(0,0,W,H);}
+    else{ctx.fillStyle='rgba(0,0,0,0.25)';ctx.fillRect(0,0,W,H);}
+    requestAnimationFrame(tick);return;
+  }
+  drawBG(bgScroll,groundScroll);
+  fruits.forEach(f=>drawFruit(f));
+  powerUps.forEach(p=>drawPowerUp(p));
+  drawCat(cat.x,cat.y-20,false);
+  requestAnimationFrame(tick);
+}
+tick();
+</script>
+</body>
+</html>
